@@ -1,0 +1,10 @@
+# Octopus Serve — Python Dependencies
+# Pin versions for reproducibility
+
+ray[serve]==2.41.0
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pyyaml==6.0.2
+numpy==1.26.4
+onnxruntime-gpu==1.20.1
+httpx==0.28.1

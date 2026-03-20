@@ -1,0 +1,176 @@
+# ============================================================================
+# Octopus Ray Serve Configuration
+# ============================================================================
+# This file lives OUTSIDE Docker on the host machine.
+# Mount into containers: -v ./config.yaml:/config/config.yaml:ro
+#
+# HOT-RELOAD SUPPORT:
+#   Edit this file on the host → changes take effect within 5 seconds.
+#   NO container restart needed for sections marked [HOT-RELOADABLE].
+#
+# WHAT'S HOT-RELOADABLE (no restart):
+#   ✅ rate_limit (global limits, tier definitions, default_tier)
+#   ✅ logging.level (log verbosity)
+#
+# WHAT REQUIRES RESTART (docker compose restart <service>):
+#   🔄 cluster (ports, addresses)
+#   🔄 deployments (model_path, batch_size, actor_options)
+#   🔄 autoscaling (min/max replicas, target_ongoing_requests)
+#
+# WHAT REQUIRES NOTHING (Ray auto-manages):
+#   ⚡ GPU count — Ray auto-detects. Add/remove workers, Ray handles it.
+#   ⚡ Node count — Start/stop worker containers, Ray rebalances.
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# Ray Cluster  [REQUIRES RESTART]
+# ---------------------------------------------------------------------------
+# These are read at startup only. Change → restart container.
+# NOTE: num_gpus/num_cpus are NOT here. Ray auto-detects hardware.
+cluster:
+  head:
+    address: "0.0.0.0"
+    port: 26379                    # Ray GCS port
+    dashboard_port: 8265          # Ray dashboard
+    serve_port: 8000              # HTTP ingress (FastAPI)
+    object_store_memory: 2_000_000_000  # 2GB object store
+
+  # Workers section is DOCUMENTATION ONLY.
+  # Workers self-register with Ray when they start.
+  # You do NOT need to list them here.
+  # To add a worker: start a new container with OCTOPUS_ROLE=worker.
+  # To remove: stop the container. Ray handles the rest.
+  workers:
+    _note: "Workers auto-register. This section is for documentation only."
+
+# ---------------------------------------------------------------------------
+# Deployments  [REQUIRES RESTART for structural changes]
+# ---------------------------------------------------------------------------
+# Each deployment = 1 ONNX model, 1 replica per GPU.
+# model_path, batch params, actor_options → restart needed.
+# GPU count is NOT configured here — Ray autoscaler decides based on load.
+deployments:
+  # -- Primary API endpoints (GPU) --
+  octopus_api_1:
+    name: "Octopus_API_1"
+    route: "/api/v1/predict"
+    description: "Primary inference endpoint (e.g., speaker verification)"
+    model_path: "/models/octopus_api_1.onnx"   # mount from host
+    max_batch_size: 16
+    batch_wait_timeout_s: 0.01     # 10ms — don't wait too long
+    max_ongoing_requests: 64       # queue depth per replica
+    ray_actor_options:
+      num_gpus: 1.0                # ALWAYS 1.0 — 1 model per GPU
+      num_cpus: 1
+
+  octopus_api_2:
+    name: "Octopus_API_2"
+    route: "/api/v1/embed"
+    description: "Embedding endpoint (e.g., WavLM feature extraction)"
+    model_path: "/models/octopus_api_2.onnx"
+    max_batch_size: 16
+    batch_wait_timeout_s: 0.01
+    max_ongoing_requests: 64
+    ray_actor_options:
+      num_gpus: 1.0
+      num_cpus: 1
+
+  octopus_api_3:
+    name: "Octopus_API_3"
+    route: "/api/v1/score"
+    description: "Scoring endpoint (e.g., anti-spoof scoring)"
+    model_path: "/models/octopus_api_3.onnx"
+    max_batch_size: 16
+    batch_wait_timeout_s: 0.01
+    max_ongoing_requests: 64
+    ray_actor_options:
+      num_gpus: 1.0
+      num_cpus: 1
+
+  # -- Helper / utility endpoints (CPU-only, no GPU) --
+  octopus_helper_1:
+    name: "Octopus_Helper_1"
+    route: "/api/v1/preprocess"
+    description: "Audio preprocessing helper (resample, VAD, etc.)"
+    max_ongoing_requests: 128
+    num_replicas: 2
+    ray_actor_options:
+      num_gpus: 0
+      num_cpus: 1
+
+  octopus_helper_2:
+    name: "Octopus_Helper_2"
+    route: "/api/v1/postprocess"
+    description: "Post-processing helper (aggregation, decision logic)"
+    max_ongoing_requests: 128
+    num_replicas: 2
+    ray_actor_options:
+      num_gpus: 0
+      num_cpus: 1
+
+# ---------------------------------------------------------------------------
+# Autoscaling  [REQUIRES RESTART]
+# ---------------------------------------------------------------------------
+# Ray Serve autoscaler config. Controls how many replicas per deployment.
+# NOTE: You do NOT set "number of GPUs" anywhere. Instead:
+#   max_replicas = maximum replicas Ray can create (= max GPUs it can use)
+#   Ray autoscaler creates/destroys replicas based on load.
+#   If you add more GPUs (new worker), Ray can scale up to max_replicas.
+autoscaling:
+  min_replicas: 1                 # minimum alive replicas (survive idle)
+  max_replicas: 16                # ceiling — increase when you add GPUs
+  target_ongoing_requests: 8      # autoscaler trigger per replica
+  upscale_delay_s: 10
+  downscale_delay_s: 60
+  smoothing_factor: 0.5
+
+# ---------------------------------------------------------------------------
+# Rate Limiting  [HOT-RELOADABLE ✅]
+# ---------------------------------------------------------------------------
+# Edit these values on the host → takes effect within 5 seconds.
+# No restart needed. Existing request windows are preserved,
+# only the limits change.
+rate_limit:
+  # Global rate limit (all users combined)
+  global:
+    requests_per_second: 500
+    burst: 1000
+
+  # Per-tier limits. User secret format: "T{tier}_{secret}"
+  # e.g., "T1_abcd12345", "T2_xyz789", "T3_admin_key"
+  # -1 means unlimited
+  tiers:
+    T1:
+      description: "Free tier"
+      requests_per_minute: 30
+      requests_per_hour: 500
+      concurrent_requests: 4
+    T2:
+      description: "Pro tier"
+      requests_per_minute: 200
+      requests_per_hour: 5000
+      concurrent_requests: 16
+    T3:
+      description: "Enterprise tier"
+      requests_per_minute: -1       # unlimited
+      requests_per_hour: -1         # unlimited
+      concurrent_requests: -1       # unlimited
+
+  # Default tier if secret is missing or invalid
+  default_tier: "T1"
+
+# ---------------------------------------------------------------------------
+# Logging  [HOT-RELOADABLE ✅ — level only]
+# ---------------------------------------------------------------------------
+logging:
+  level: "INFO"                    # DEBUG, INFO, WARNING, ERROR
+  format: "json"                   # json or text
+  log_file: "/var/log/octopus/serve.log"
+
+# ---------------------------------------------------------------------------
+# Health Check  [REQUIRES RESTART]
+# ---------------------------------------------------------------------------
+health:
+  check_interval_s: 10
+  timeout_s: 5
+  unhealthy_threshold: 3

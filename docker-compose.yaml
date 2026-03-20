@@ -1,0 +1,107 @@
+# ============================================================================
+# Octopus Serve — Docker Compose (Multi-Node)
+# ============================================================================
+# Head node: Runs Ray head + Ray Serve + FastAPI ingress
+# Workers: Run Ray worker, join cluster, provide GPU resources
+#
+# CONFIG MANAGEMENT:
+#   config.yaml lives on HOST, mounted read-only into all containers.
+#   Edit config on host → hot-reload happens automatically (no restart).
+#   Both head and workers mount the SAME config file.
+#
+# GPU SCALING:
+#   GPUs are auto-detected by Ray. You do NOT set GPU count in config.
+#   To add GPUs: start more worker containers → Ray auto-discovers.
+#   To remove: stop worker containers → Ray auto-rebalances.
+#
+# Usage:
+#   docker compose up -d                     # Start all nodes
+#   docker compose up -d --scale worker=4    # Start with 4 workers
+#   docker compose logs -f head              # Watch head logs
+#
+# Multi-machine:
+#   Machine 1: docker compose up head
+#   Machine 2: OCTOPUS_HEAD_ADDRESS=<head_ip>:6379 docker compose up worker
+# ============================================================================
+
+services:
+  # ---------- Head Node ----------
+  head:
+    build: .
+    container_name: octopus-head
+    hostname: ray-head
+    environment:
+      - OCTOPUS_ROLE=head
+      - OCTOPUS_CONFIG=/config/config.yaml
+      - NVIDIA_VISIBLE_DEVICES=all
+      # GPU count: "auto" = Ray auto-detects all GPUs on this machine.
+      # Set to "0" if head should be CPU-only (recommended for large clusters).
+      # NEVER hardcode a specific number — let Ray discover hardware.
+      - OCTOPUS_NUM_GPUS=auto
+    ports:
+      - "8000:8000"    # FastAPI / Ray Serve HTTP
+      - "8265:8265"    # Ray Dashboard
+      - "26379:26379"    # Ray GCS (for workers to connect)
+    volumes:
+      # CONFIG: mounted from host, NOT baked into image
+      # Both head and workers MUST mount the same config file
+      - ./config.yaml:/config/config.yaml:ro
+      # TOKENS: user API keys, mounted from host, hot-reloadable
+      # Optional: if not mounted, auth is disabled (all requests pass)
+      - ./tokens.txt:/config/tokens.txt:ro
+      # MODELS: mounted from host, read-only
+      - ./models:/models:ro
+      # LOGS: persistent volume
+      - octopus-logs:/var/log/octopus
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all                       # Expose ALL GPUs — Ray manages allocation
+              capabilities: [gpu]
+    networks:
+      - octopus-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ---------- Worker Node (scale this) ----------
+  worker:
+    build: .
+    hostname: ray-worker
+    environment:
+      - OCTOPUS_ROLE=worker
+      - OCTOPUS_HEAD_ADDRESS=ray-head:26379
+      - OCTOPUS_CONFIG=/config/config.yaml
+      - NVIDIA_VISIBLE_DEVICES=all
+      # auto = Ray auto-detects all GPUs on this machine
+      - OCTOPUS_NUM_GPUS=auto
+    volumes:
+      # SAME config file as head — must stay in sync
+      - ./config.yaml:/config/config.yaml:ro
+      - ./models:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all                       # Expose ALL GPUs
+              capabilities: [gpu]
+    depends_on:
+      head:
+        condition: service_healthy
+    networks:
+      - octopus-net
+    restart: unless-stopped
+
+volumes:
+  octopus-logs:
+
+networks:
+  octopus-net:
+    driver: bridge

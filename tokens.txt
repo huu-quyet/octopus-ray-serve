@@ -1,0 +1,35 @@
+# ============================================================================
+# Octopus API — Allowed Tokens
+# ============================================================================
+# One token per line. Format: T{tier}_{secret}
+# Lines starting with # are comments. Blank lines are ignored.
+#
+# This file lives on HOST, mounted read-only into containers:
+#   -v ./tokens.txt:/config/tokens.txt:ro
+#
+# HOT-RELOADABLE: Edit this file → takes effect within 5 seconds.
+#   - Add token: append a new line → user can start using the API
+#   - Remove token: delete the line → user is immediately denied
+#   - No container restart needed
+#
+# Tiers (defined in config.yaml):
+#   T1 = Free tier    (30 RPM, 500 RPH, 4 concurrent)
+#   T2 = Pro tier     (200 RPM, 5000 RPH, 16 concurrent)
+#   T3 = Enterprise   (unlimited)
+# ============================================================================
+
+# --- Free tier users ---
+T1_demo_user_001
+T1_demo_user_002
+T1_trial_abc123
+
+# --- Pro tier users ---
+T2_client_acme_corp
+T2_client_techstart_xyz
+T2_partner_fintech_001
+
+# --- Enterprise tier users ---
+T3_bank_vietcombank_prod
+T3_bank_techcombank_prod
+T3_telco_vnpt_enterprise
+T1_steve_test_now
